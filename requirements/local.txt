@@ -1,3 +1,4 @@
 -r base.txt
 pytest
 pytest-django
+gunicorn>=22.0

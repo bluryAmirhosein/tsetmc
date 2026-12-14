@@ -1,0 +1,6 @@
+FROM market_data-web:latest
+
+USER root
+COPY requirements/ /app/requirements/
+RUN pip install -r /app/requirements/local.txt
+USER app

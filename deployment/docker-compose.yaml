@@ -17,6 +17,27 @@ x-django: &django
       condition: service_healthy
   restart: unless-stopped
 
+x-api-command: &api_command
+  [
+    "gunicorn", "config.wsgi:application",
+    "--bind", "0.0.0.0:8000",
+    "--workers", "3",
+    "--worker-class", "gthread",
+    "--threads", "4",
+    "--timeout", "60",
+    "--keep-alive", "5",
+    "--access-logfile", "-",
+  ]
+
+# Liveness only: curl without -f exits 0 for any HTTP response, including a 503
+# from the health endpoint, and fails only when the API does not answer at all.
+x-api-healthcheck: &api_healthcheck
+  test: ["CMD-SHELL", "curl -s -o /dev/null --max-time 5 http://127.0.0.1:8000/api/v1/health/"]
+  interval: 15s
+  timeout: 10s
+  retries: 5
+  start_period: 40s
+
 services:
   market_db:
     image: postgres:16-alpine
@@ -52,9 +73,9 @@ services:
       retries: 10
     restart: unless-stopped
 
-  market_api:
+  market_api_1:
     <<: *django
-    container_name: market_api
+    container_name: market_api_1
     build:
       context: ..
       dockerfile: deployment/docker/django/Dockerfile
@@ -63,9 +84,44 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.local
       RUN_MIGRATIONS: "1"
-    command: python manage.py runserver 0.0.0.0:8000
+    command: *api_command
+    healthcheck: *api_healthcheck
+
+  market_api_2:
+    <<: *django
+    container_name: market_api_2
+    command: *api_command
+    healthcheck: *api_healthcheck
+    depends_on:
+      market_db:
+        condition: service_healthy
+      market_redis:
+        condition: service_healthy
+      market_api_1:
+        condition: service_healthy
+
+  market_nginx:
+    image: nginx:1.27-alpine
+    container_name: market_nginx
     ports:
-      - "8000:8000"
+      - "8000:80"
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../staticfiles:/var/www/static:ro
+    networks:
+      - market_net
+    depends_on:
+      market_api_1:
+        condition: service_healthy
+      market_api_2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
 
   market_worker:
     <<: *django
