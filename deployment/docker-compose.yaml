@@ -1,0 +1,98 @@
+name: market_data
+
+x-django: &django
+  image: market_data-web:latest
+  pull_policy: never
+  env_file: ../.env
+  environment:
+    DJANGO_SETTINGS_MODULE: config.settings.local
+  volumes:
+    - ..:/app
+  networks:
+    - market_net
+  depends_on:
+    market_db:
+      condition: service_healthy
+    market_redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  market_db:
+    image: postgres:16-alpine
+    container_name: market_db
+    env_file: ../.env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      market_net:
+        aliases:
+          - db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  market_redis:
+    image: redis:7-alpine
+    container_name: market_redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      market_net:
+        aliases:
+          - redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  market_api:
+    <<: *django
+    container_name: market_api
+    build:
+      context: ..
+      dockerfile: deployment/docker/django/Dockerfile
+      args:
+        REQUIREMENTS: local
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.local
+      RUN_MIGRATIONS: "1"
+    command: python manage.py runserver 0.0.0.0:8000
+    ports:
+      - "8000:8000"
+
+  market_worker:
+    <<: *django
+    container_name: market_worker
+    command: celery -A config worker -l info --concurrency=2
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A config inspect ping -d celery@$$HOSTNAME -t 5 | grep -q pong"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  market_beat:
+    <<: *django
+    container_name: market_beat
+    command: celery -A config beat -l info --schedule /tmp/celerybeat-schedule
+    healthcheck:
+      test: ["CMD-SHELL", "PYTHONPATH=/app python /app/deployment/scripts/check_heartbeat.py"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+networks:
+  market_net:
+    name: market_net
+
+volumes:
+  postgres_data:
+  redis_data:
